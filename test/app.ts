@@ -1,8 +1,17 @@
-import type { EmailMessageBuilder, Queue, SendEmail } from '@cloudflare/workers-types'
-import { Effect, Layer } from 'effect'
-import { testBatch, testEnv, testRateLimiter } from '@popcomputer/web/testing'
+import type { EmailMessageBuilder, SendEmail } from '@cloudflare/workers-types'
+import { Effect, Layer, Schema as S } from 'effect'
+import {
+  testBatch,
+  testBrowser,
+  testEnv,
+  testQueue,
+  testRateLimiter,
+  type TestBindings,
+  type TestBrowser,
+} from '@popcomputer/web/testing'
 import { app } from '../src/app'
-import { Turnstile, type LeadEmail } from '../src/leads'
+import { Turnstile } from '../src/leads'
+import { leadEmails } from '../src/queues'
 import worker from '../src/worker'
 import { databases } from './databases'
 import '../src/routes'
@@ -24,14 +33,13 @@ export const fakeTurnstile = Layer.succeed(
  * them all while `inbox.down` holds.
  */
 export async function landing(layer: Layer.Layer<never> = Layer.empty) {
-  const queued: Array<typeof LeadEmail.Type> = []
   const inbox = { emails: [] as Array<EmailMessageBuilder>, down: false }
+  const queue = testQueue()
+  let delivered = 0
 
-  const queue = {
-    send: async (body: typeof LeadEmail.Type) => {
-      queued.push(body)
-    },
-  }
+  /** Each message the form queued, in order, as the consumer decodes it. */
+  const queued = () => queue.sent().map((body) => S.decodeUnknownSync(leadEmails.schema)(body))
+
   const ownerEmail = {
     send: async (message: EmailMessageBuilder) => {
       if (inbox.down) throw Object.assign(new Error('Email Service is unavailable.'), { code: 'E_INTERNAL_SERVER_ERROR' })
@@ -46,21 +54,37 @@ export async function landing(layer: Layer.Layer<never> = Layer.empty) {
     LEADS_FROM: 'leads@example.com',
     LEADS_TO: 'owner@example.com',
     LEAD_LIMITER: testRateLimiter({ limit: 5, period: 60 }),
-    // SAFETY: the app only ever calls send on either binding.
-    LEAD_EMAILS: queue as unknown as Queue<typeof LeadEmail.Type>,
+    LEAD_EMAILS: queue,
+    // SAFETY: the app only ever calls send on the binding.
     OWNER_EMAIL: ownerEmail as unknown as SendEmail,
     ENVIRONMENT: 'test' as const,
   }
   const env = testEnv(Layer.merge(fakeTurnstile, layer), bindings)
 
-  /** Runs the queue consumer over what the form queued, as Cloudflare would. */
-  async function deliver(env_ = env) {
-    const batch = testBatch(queued.splice(0))
-    await worker.queue(batch, env_)
+  /**
+   * Runs the queue consumer, as Cloudflare would, over the messages given,
+   * or else over those the form queued since the last delivery.
+   */
+  async function deliver(messages: ReadonlyArray<unknown> = queue.sent().slice(delivered)) {
+    delivered = queue.sent().length
+    const batch = testBatch(messages)
+    await worker.queue(batch, env)
     return batch
   }
 
   return { env, bindings, queued, inbox, deliver }
+}
+
+/**
+ * The same visitor in a browser that sends no Referer, as one whose privacy
+ * settings withhold it does, so a form it posts names no page it came from.
+ */
+export function withoutReferer(browser: TestBrowser, env: TestBindings): TestBrowser {
+  const other = testBrowser(app, env)
+
+  for (const [name, value] of browser.cookies) other.setCookie(name, value)
+
+  return other
 }
 
 /** A request as Inertia sends a form: its fields as JSON. */

@@ -1,7 +1,6 @@
 import type { D1Database, Queue, RateLimit, SendEmail } from '@cloudflare/workers-types'
 import { Schema as S } from 'effect'
 import { defineEnv, secret, variable, type EnvBindings } from '@popcomputer/web/env'
-import type { LeadEmail } from './leads'
 
 /**
  * The Worker's vars and secrets, each declared once. The Worker checks them
@@ -16,7 +15,7 @@ export const env = defineEnv({
    * it with the widget's site key; locally, .dev.vars holds Cloudflare's test
    * secret, which passes every token.
    */
-  TURNSTILE_SECRET: secret(),
+  TURNSTILE_SECRET: secret(S.NonEmptyString),
   /** The address the owner's emails come from, on a domain onboarded to Email Sending. */
   LEADS_FROM: variable(S.String.check(S.isPattern(/^[^\s@]+@[^\s@]+$/))),
   /**
@@ -31,8 +30,8 @@ export type Bindings = EnvBindings<typeof env> & {
   DB: D1Database
   /** Counts each address's messages, at Cloudflare's edge. */
   LEAD_LIMITER: RateLimit
-  /** Carries each new lead to the Worker's queue consumer, which emails the owner. */
-  LEAD_EMAILS: Queue<typeof LeadEmail.Type>
+  /** Carries each new lead to the Worker's queue consumer, which emails the owner: sent through src/queues.ts. */
+  LEAD_EMAILS: Queue
   /** Sends the owner's emails, from LEADS_FROM only: wrangler.jsonc allows no other sender. */
   OWNER_EMAIL: SendEmail
 }

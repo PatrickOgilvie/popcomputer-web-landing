@@ -3,7 +3,7 @@ import { readPage, testBrowser, testClock, testEnv } from '@popcomputer/web/test
 import { DAILY_EMAIL_LIMIT, ownerEmail } from '../src/leads'
 import { paths } from '../src/paths'
 import worker from '../src/worker'
-import { app, grace, landing, send, visit } from './app'
+import { app, grace, landing, send, visit, withoutReferer } from './app'
 
 const DAY = 24 * 60 * 60 * 1000
 
@@ -26,7 +26,7 @@ describe('the form', () => {
 
     expect(res.status).toBe(303)
     expect(res.headers.get('Location')).toBe(paths.thanks)
-    expect(queued).toHaveLength(1)
+    expect(queued()).toHaveLength(1)
 
     const row = await bindings.DB.prepare('SELECT name, email, team_size, email_status FROM leads').first()
 
@@ -56,7 +56,7 @@ describe('the form', () => {
     const page = await readPage(await browser.follow(res), 'Landing')
 
     expect(page.props.errors.turnstile).toMatch(/couldn’t confirm/)
-    expect(queued).toEqual([])
+    expect(queued()).toEqual([])
     expect(await bindings.DB.prepare('SELECT count(*) AS leads FROM leads').first()).toEqual({ leads: 0 })
   })
 
@@ -71,6 +71,21 @@ describe('the form', () => {
     expect(Object.keys(page.props.errors).sort()).toEqual(['email', 'name', 'teamSize'])
   })
 
+  test('a form sent without a Referer goes back to the landing page, by its action’s page', async () => {
+    const { env, queued } = await landing()
+    const browser = testBrowser(app, env)
+    await browser.request(paths.leads, send('POST', grace))
+
+    // Back from the thank-you page, in a browser that withholds the Referer.
+    const again = withoutReferer(browser, env)
+    const res = await again.request(paths.leads, send('POST', { ...grace, name: '  ' }))
+
+    expect(res.status).toBe(303)
+    expect(res.headers.get('Location')).toBe(paths.home)
+    expect((await readPage(await again.follow(res), 'Landing')).props.errors.name).toBeDefined()
+    expect(queued()).toHaveLength(1)
+  })
+
   test('one address sends five messages a minute at most', async () => {
     const { env, queued } = await landing()
     const browser = testBrowser(app, env)
@@ -81,7 +96,7 @@ describe('the form', () => {
     const page = await readPage(await browser.follow(sixth), 'Landing')
 
     expect(page.props.errors.form).toMatch(/few messages/)
-    expect(queued).toHaveLength(5)
+    expect(queued()).toHaveLength(5)
   })
 })
 
@@ -111,16 +126,16 @@ describe('the owner’s email', () => {
   test('a send that fails goes back to the queue, and a repeat delivery sends once', async () => {
     const { env, inbox, queued, deliver } = await landing()
     await testBrowser(app, env).request(paths.leads, send('POST', grace))
-    const message = queued[0]
+    const [message] = queued()
     inbox.down = true
 
     const failed = await deliver()
 
-    expect(failed.retried()).toHaveLength(1)
+    expect(failed.retried()).toEqual([message])
 
+    // The queue delivers it again, and may deliver it twice.
     inbox.down = false
-    queued.push(message ?? { leadId: '' }, message ?? { leadId: '' })
-    const retried = await deliver()
+    const retried = await deliver([message, message])
 
     expect(retried.acked()).toHaveLength(2)
     expect(inbox.emails).toHaveLength(1)
@@ -134,7 +149,7 @@ describe('the owner’s email', () => {
     )
     await bindings.DB.batch(Array.from({ length: DAILY_EMAIL_LIMIT }, (_, n) => insert.bind(`earlier-${n}`, now - 1000, now - 1000)))
     await testBrowser(app, env).request(paths.leads, send('POST', grace))
-    const leadId = queued[0]?.leadId
+    const leadId = queued()[0]?.leadId
 
     await deliver()
 

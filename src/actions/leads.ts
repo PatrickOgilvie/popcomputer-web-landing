@@ -1,19 +1,10 @@
 import { eq } from 'drizzle-orm'
 import { DateTime, Effect, Option, Schema as S } from 'effect'
-import {
-  action,
-  cookie,
-  dbMutation,
-  dbQuery,
-  invalid,
-  redirect,
-  render,
-  RequestService,
-  validateRequest,
-} from '@popcomputer/web/effect'
+import { action, cookie, dbMutation, dbQuery, form, invalid, redirect, render, RequestService } from '@popcomputer/web/effect'
 import { LeadForm } from '../forms'
-import { LeadLimiter, LeadQueue, ownerEmail, Turnstile } from '../leads'
+import { LeadLimiter, ownerEmail, Turnstile } from '../leads'
 import { paths } from '../paths'
+import { leadEmails } from '../queues'
 import { leads } from '../schema'
 
 /** Which lead this browser sent, so its thank-you page can show it, and only it. */
@@ -22,11 +13,12 @@ export const sentLead = cookie('lead', S.String, { maxAge: '1 day', path: paths.
 /**
  * Takes a message from the landing page's form: checked by Turnstile, kept
  * in D1, then queued for the owner's email, so a slow or failing email never
- * loses it.
+ * loses it. A form that fails validation goes back to the page it was sent
+ * from, with its errors; `page` names the landing page for a request whose
+ * Referer doesn't.
  */
-export const sendLead = action(
+export const sendLead = action(form(LeadForm, { page: paths.home }), (input) =>
   Effect.gen(function* () {
-    const input = yield* validateRequest(LeadForm)
     const request = yield* RequestService
     const ip = request.header('CF-Connecting-IP')
 
@@ -49,8 +41,7 @@ export const sendLead = action(
     // after the write still tells this browser which lead it sent.
     yield* sentLead.set(id)
     yield* dbMutation((db) => db.insert(leads).values({ id, ...lead, email: lead.email.toLowerCase(), createdAt }))
-    const queue = yield* LeadQueue
-    yield* queue.enqueue(id)
+    yield* leadEmails.send({ leadId: id })
 
     return yield* redirect(paths.thanks)
   })

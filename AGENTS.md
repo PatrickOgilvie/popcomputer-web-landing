@@ -17,6 +17,8 @@ Each is declared once, and everything else derives from it:
 - `src/pages.ts`: each page's props, taken from the tables' columns.
 - `src/env.ts`: the Worker's vars and secrets, each with its schema; the
   bindings type derives from it.
+- `src/queues.ts`: the queue to the owner's email, with the schema its
+  messages keep; the action sends through it and `src/worker.ts` consumes it.
 - `src/app.ts`: `setupWeb`, which owns rendering and D1, and each request's
   services (`src/leads.ts`: Turnstile, the rate limiter, the queue and the
   owner's inbox), built from its bindings.
@@ -28,16 +30,20 @@ Each is declared once, and everything else derives from it:
 
 1. Declare its path in `src/paths.ts`.
 2. Declare its props in `src/pages.ts`.
-3. Declare its form's fields, if it has a form, in `src/forms.ts`.
+3. Declare its form's fields, if it has a form, in `src/forms.ts`. The
+   action that takes the form receives them validated:
+   `action(form(LeadForm, { page: paths.home }), (input) => ...)`, where
+   `page` is the page the form is on.
 4. Write its action in `src/actions/`, and register it in `src/routes.ts`.
 5. Write the component in `src/pages/`, typed `WebPage<'Name'>`, and add it
    to `components` in `src/main.tsx`; a page without one is a type error.
 6. Test it in `test/` through the app, as the tests there do.
 
 The landing page and its form are the example to copy: `sendLead` in
-`src/actions/leads.ts` validates the form, asks the rate limiter and
-Turnstile, writes the lead to D1, then queues it; `emailOwner` in
-`src/leads.ts` is the queue consumer that emails the owner. A service that
+`src/actions/leads.ts` takes the validated form, asks the rate limiter and
+Turnstile, writes the lead to D1, then sends it through `leadEmails`, the
+queue `src/queues.ts` declares; `emailOwner` in `src/leads.ts` is the queue
+consumer that emails the owner. A service that
 reaches another system lives in `src/leads.ts`, built from the request's
 bindings in `src/app.ts`, and the tests in `test/app.ts` replace it or its
 binding with a fake. The landing page reads nothing per visitor, so the edge
@@ -75,8 +81,10 @@ the live one.
 1. Declare it in `src/env.ts`: `secret(schema)` for a secret, with
    `{ generate: randomSecret }` when the app can make its own value;
    `variable(schema)` for a plain var; `{ optional: true }` when the app runs
-   without it. Read it with `config.string('NAME')` or
-   `config.redacted('NAME')`.
+   without it. Read it in an action or a service with
+   `yield* env.config.NAME`, decoded by its schema: a secret as `Redacted`,
+   an optional one as an `Option`. Give a secret its schema, even
+   `secret(S.NonEmptyString)`: `secret()` alone reads as `Redacted<unknown>`.
 2. A var goes in `vars` in `wrangler.jsonc`. Never put a secret there.
 3. A secret goes in `.dev.vars` (`NAME=value`) for `bun run dev`, as a
    placeholder line in `.dev.vars.example`, and in `test/app.ts`'s bindings.

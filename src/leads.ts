@@ -1,11 +1,9 @@
-import type { EmailMessageBuilder, Queue, RateLimit, SendEmail } from '@cloudflare/workers-types'
+import type { EmailMessageBuilder, RateLimit, SendEmail } from '@cloudflare/workers-types'
 import { and, count, eq, gte, lt } from 'drizzle-orm'
 import { Context, DateTime, Effect, Layer, Option, Redacted, Schema as S } from 'effect'
-import { config, dbMutation, dbQuery } from '@popcomputer/web/effect'
+import { dbMutation, dbQuery } from '@popcomputer/web/effect'
+import { env } from './env'
 import { leads } from './schema'
-
-/** What the queue carries for each new lead: only its id, so the message holds nothing personal. */
-export const LeadEmail = S.Struct({ leadId: S.String })
 
 /** How many emails the owner gets in a day; leads past it wait in the database. */
 export const DAILY_EMAIL_LIMIT = 50
@@ -32,11 +30,6 @@ export class Turnstile extends Context.Service<
 /** Counts each address's messages, so one address can't fill the owner's inbox. */
 export class LeadLimiter extends Context.Service<LeadLimiter, { readonly allows: (key: string) => Effect.Effect<boolean> }>()(
   'app/LeadLimiter'
-) {}
-
-/** Hands a new lead to the queue, whose consumer emails the owner. */
-export class LeadQueue extends Context.Service<LeadQueue, { readonly enqueue: (leadId: string) => Effect.Effect<void> }>()(
-  'app/LeadQueue'
 ) {}
 
 export class EmailNotSent extends S.TaggedError<EmailNotSent>()('EmailNotSent', { code: S.String, message: S.String }) {}
@@ -73,8 +66,8 @@ export function acceptsVerdict(
 const turnstileLive = Layer.effect(
   Turnstile,
   Effect.gen(function* () {
-    const secret = yield* config.redacted('TURNSTILE_SECRET')
-    const environment = yield* config.string('ENVIRONMENT')
+    const secret = yield* env.config.TURNSTILE_SECRET
+    const environment = yield* env.config.ENVIRONMENT
 
     return Turnstile.of({
       verify: ({ token, ip, hostname }) =>
@@ -105,8 +98,8 @@ const ownerInboxFor = (binding: SendEmail) =>
   Layer.effect(
     OwnerInbox,
     Effect.gen(function* () {
-      const from = yield* config.string('LEADS_FROM')
-      const to = Redacted.value(yield* config.redacted('LEADS_TO'))
+      const from = yield* env.config.LEADS_FROM
+      const to = Redacted.value(yield* env.config.LEADS_TO)
 
       return OwnerInbox.of({
         send: (email) => {
@@ -125,11 +118,7 @@ const ownerInboxFor = (binding: SendEmail) =>
   )
 
 /** Each request's services, from its bindings. */
-export const leadServicesFor = (bindings: {
-  readonly LEAD_LIMITER: RateLimit
-  readonly LEAD_EMAILS: Queue<typeof LeadEmail.Type>
-  readonly OWNER_EMAIL: SendEmail
-}) =>
+export const leadServicesFor = (bindings: { readonly LEAD_LIMITER: RateLimit; readonly OWNER_EMAIL: SendEmail }) =>
   Layer.mergeAll(
     turnstileLive,
     ownerInboxFor(bindings.OWNER_EMAIL),
@@ -138,10 +127,6 @@ export const leadServicesFor = (bindings: {
       LeadLimiter.of({
         allows: (key) => Effect.promise(() => bindings.LEAD_LIMITER.limit({ key })).pipe(Effect.map((outcome) => outcome.success)),
       })
-    ),
-    Layer.succeed(
-      LeadQueue,
-      LeadQueue.of({ enqueue: (leadId) => Effect.promise(() => bindings.LEAD_EMAILS.send({ leadId })).pipe(Effect.asVoid) })
     )
   )
 
