@@ -268,10 +268,15 @@ which `bun install` patches in, so an Effect that is neither yielded nor
 assigned fails it. The tests send requests through the app, as a browser
 would, each against a D1 database of its own in Miniflare, in process, and
 run the queue consumer and the daily sweep as Cloudflare would.
-`bun run mutate` plants small bugs in the `src/` lines a change touches and
-lists the ones no test catches, as the framework's `docs/mutation.md`
-explains. On GitHub, `.github/workflows/check.yml` runs `check` for each
-push to `main` and each pull request.
+`test/requests.test.ts` sends generated requests to every route, as a
+visitor and as two people who each sent a lead, and checks that none sees
+another's lead, that a lead is kept only once Turnstile passes its token
+and is then queued, and that no request changes a lead already kept;
+`bun run fuzz` sends 5,000 of them from a new seed. `bun run mutate`
+plants small bugs in the `src/` lines a change touches and lists the ones
+no test catches, as the framework's `docs/mutation.md` explains. On GitHub,
+`.github/workflows/check.yml` runs `check` for each push to `main` and each
+pull request.
 
 ### The fence for coding agents
 
