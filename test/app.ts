@@ -1,4 +1,4 @@
-import type { EmailMessageBuilder, SendEmail } from '@cloudflare/workers-types'
+import type { D1Database, EmailMessageBuilder, SendEmail } from '@cloudflare/workers-types'
 import { Effect, Layer, Schema as S } from 'effect'
 import {
   testBatch,
@@ -30,9 +30,11 @@ export const fakeTurnstile = Layer.succeed(
 /**
  * The Worker's bindings, with a new, empty D1 database, a queue that keeps
  * what it's sent, and an owner's inbox that keeps each email, or refuses
- * them all while `inbox.down` holds.
+ * them all while `inbox.down` holds. Given a `database`, it uses that one
+ * as it is: a fuzz property's cases share one and empty it as each starts,
+ * since a new database takes several times what a request does.
  */
-export async function landing(layer: Layer.Layer<never> = Layer.empty) {
+export async function landing(layer: Layer.Layer<never> = Layer.empty, database?: D1Database) {
   const inbox = { emails: [] as Array<EmailMessageBuilder>, down: false }
   const queue = testQueue()
   let delivered = 0
@@ -49,7 +51,7 @@ export async function landing(layer: Layer.Layer<never> = Layer.empty) {
   }
 
   const bindings = {
-    DB: await databases.fresh(),
+    DB: database ?? (await databases.fresh()),
     TURNSTILE_SECRET: 'test-only-turnstile-secret',
     LEADS_FROM: 'leads@example.com',
     LEADS_TO: 'owner@example.com',

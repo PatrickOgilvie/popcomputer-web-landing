@@ -38,6 +38,7 @@ import { Turnstile } from '../src/leads'
 import { paths } from '../src/paths'
 import { leads } from '../src/schema'
 import { app, landing } from './app'
+import { databases } from './databases'
 
 // Text only each person's lead holds: an answer that shows it to anyone else
 // leaked it. The thank-you page shows the name, the company and the message.
@@ -95,6 +96,15 @@ const turnstileKeeping = (verdicts: Array<boolean>) =>
 
 type LeadRow = { readonly id: string; readonly name: string; readonly emailStatus: string }
 
+// One database for every case, emptied as each starts: a new one takes several
+// times what a request does. Each case still gets its own queue, rate limiter
+// and inbox from landing().
+let shared: Awaited<ReturnType<typeof databases.fresh>> | undefined
+
+/** The two leads every case starts from, as the table holds them. */
+const seeded = Object.values(people).map((lead) => ({ ...lead, createdAt: since, emailStatus: 'sent' as const, emailedAt: since }))
+const seededRows: ReadonlyArray<LeadRow> = seeded.map((lead) => ({ id: lead.id, name: lead.name, emailStatus: lead.emailStatus })).sort((left, right) => left.id.localeCompare(right.id))
+
 /** Each lead a request kept: rows after it that weren't there before. */
 const keptBy = (change: RowsChange<LeadRow>) =>
   change.after.filter((row) => !change.before.some((was) => was.id === row.id)).map((row) => row.id)
@@ -134,15 +144,16 @@ const reached = { cases: 0, rendered: 0, kept: 0, turnedAway: 0, ownLeadShown: 0
 async function send(generated: FuzzRequest<Person>): Promise<Refusal> {
   const sent = asSentBy(generated)
   const verdicts: Array<boolean> = []
-  const { env, bindings, queued } = await landing(turnstileKeeping(verdicts))
+  shared ??= await databases.fresh()
+  const { env, bindings, queued } = await landing(turnstileKeeping(verdicts), shared)
   const db = createDb(bindings.DB)
 
-  await db.insert(leads).values(
-    Object.values(people).map((lead) => ({ ...lead, createdAt: since, emailStatus: 'sent' as const, emailedAt: since }))
-  )
+  // Emptied as the case starts, not as it ends, so a case that throws leaves the next nothing; one batch, so one trip to the database.
+  await db.batch([db.delete(leads), db.insert(leads).values(seeded)])
 
   const rows = () => db.select({ id: leads.id, name: leads.name, emailStatus: leads.emailStatus }).from(leads).orderBy(leads.id)
-  const before = await rows()
+  // What the batch just wrote, without asking the database again.
+  const before = seededRows
   const answer = await sendFuzzRequest(app, sent, env)
 
   // A request fetch refuses to make never reaches the Worker.
