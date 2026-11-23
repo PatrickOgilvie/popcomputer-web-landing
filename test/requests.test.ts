@@ -96,14 +96,23 @@ const turnstileKeeping = (verdicts: Array<boolean>) =>
 
 type LeadRow = { readonly id: string; readonly name: string; readonly emailStatus: string }
 
-// One database for every case, emptied as each starts: a new one takes several
-// times what a request does. Each case still gets its own queue, rate limiter
-// and inbox from landing().
-let shared: Awaited<ReturnType<typeof databases.fresh>> | undefined
+// One database for every case, and how to empty it as each starts: a new one
+// takes several times what a request does. Each case still gets its own queue,
+// rate limiter and inbox from landing().
+const { database, empty } = await databases.reusable()
 
 /** The two leads every case starts from, as the table holds them. */
 const seeded = Object.values(people).map((lead) => ({ ...lead, createdAt: since, emailStatus: 'sent' as const, emailedAt: since }))
 const seededRows: ReadonlyArray<LeadRow> = seeded.map((lead) => ({ id: lead.id, name: lead.name, emailStatus: lead.emailStatus })).sort((left, right) => left.id.localeCompare(right.id))
+
+// The seed and the read, prepared once, here: on the test database every
+// prepare, bind and run is a trip to workerd, and those are most of what a
+// case costs. A case then makes three trips of its own: it empties, seeds, and
+// reads what its request left. Drizzle writes the insert, so src/schema.ts
+// still types the seed.
+const insertSeeded = createDb(database).insert(leads).values(seeded).toSQL()
+const seedLeads = [database.prepare(insertSeeded.sql).bind(...insertSeeded.params)]
+const readLeads = database.prepare('SELECT id, name, email_status AS emailStatus FROM leads ORDER BY id')
 
 /** Each lead a request kept: rows after it that weren't there before. */
 const keptBy = (change: RowsChange<LeadRow>) =>
@@ -144,22 +153,20 @@ const reached = { cases: 0, rendered: 0, kept: 0, turnedAway: 0, ownLeadShown: 0
 async function send(generated: FuzzRequest<Person>): Promise<Refusal> {
   const sent = asSentBy(generated)
   const verdicts: Array<boolean> = []
-  shared ??= await databases.fresh()
-  const { env, bindings, queued } = await landing(turnstileKeeping(verdicts), shared)
-  const db = createDb(bindings.DB)
 
-  // Emptied as the case starts, not as it ends, so a case that throws leaves the next nothing; one batch, so one trip to the database.
-  await db.batch([db.delete(leads), db.insert(leads).values(seeded)])
+  // Emptied as the case starts, not as it ends, so a case that throws leaves the next nothing.
+  await empty()
+  await database.batch(seedLeads)
 
-  const rows = () => db.select({ id: leads.id, name: leads.name, emailStatus: leads.emailStatus }).from(leads).orderBy(leads.id)
-  // What the batch just wrote, without asking the database again.
+  const { env, queued } = await landing(turnstileKeeping(verdicts), database)
+  // What the seed just wrote, without asking the database again.
   const before = seededRows
   const answer = await sendFuzzRequest(app, sent, env)
 
   // A request fetch refuses to make never reaches the Worker.
   if (answer === undefined) return undefined
 
-  const change = { before, after: await rows() }
+  const change = { before, after: (await readLeads.all<LeadRow>()).results }
   const kept = keptBy(change)
 
   reached.cases += 1
