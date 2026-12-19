@@ -13,9 +13,10 @@ export const env = defineEnv({
   /**
    * Checks the token Turnstile's widget gives each visitor. Turnstile issues
    * it with the widget's site key; locally, .dev.vars holds Cloudflare's test
-   * secret, which passes every token.
+   * secret, which passes every token. It goes only to Turnstile's siteverify,
+   * in the request's body.
    */
-  TURNSTILE_SECRET: secret(S.NonEmptyString),
+  TURNSTILE_SECRET: secret(S.NonEmptyString, { hosts: ['challenges.cloudflare.com'], allowBody: true }),
   /** The address the owner's emails come from, on a domain onboarded to Email Sending. */
   LEADS_FROM: variable(S.String.check(S.isPattern(/^[^\s@]+@[^\s@]+$/))),
   /**
